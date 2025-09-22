@@ -1,21 +1,26 @@
 "use client"
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { useDropzone } from 'react-dropzone'
 import * as XLSX from 'xlsx'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Upload, FileText, AlertCircle, CheckCircle, X } from 'lucide-react'
+import { Upload, FileText, AlertCircle, CheckCircle, X, Settings, Plus, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+
+interface FieldConfig {
+  id: string
+  displayName: string
+  excelColumn: string
+}
 
 interface ExcelData {
-  NIK: string
-  Name: string
-  Team: string
-  Status: string
+  [key: string]: string
 }
 
 export default function Home() {
@@ -27,6 +32,52 @@ export default function Home() {
   const [sheetNames, setSheetNames] = useState<string[]>([])
   const [selectedSheet, setSelectedSheet] = useState<string>('')
   const [showSheetSelector, setShowSheetSelector] = useState<boolean>(false)
+  const [showFieldConfig, setShowFieldConfig] = useState<boolean>(false)
+  
+  // Field configuration state
+  const [fieldConfigs, setFieldConfigs] = useState<FieldConfig[]>([
+    { id: '1', displayName: 'NIK', excelColumn: 'NIK, Employee_ID, EMP_ID, ID_Karyawan' },
+    { id: '2', displayName: 'Name', excelColumn: 'Name, Nama, Full_Name, Nama_Lengkap, Employee_Name' },
+    { id: '3', displayName: 'Team', excelColumn: 'Team, Team_Name, Department, Departemen, Division, Divisi' },
+    { id: '4', displayName: 'Status', excelColumn: 'Status, Employee_Status, Work_Status, Status_Kerja' }
+  ])
+
+  // Load field configuration from localStorage on component mount
+  useEffect(() => {
+    const savedConfig = localStorage.getItem('excelFieldConfig')
+    if (savedConfig) {
+      try {
+        const parsedConfig = JSON.parse(savedConfig)
+        setFieldConfigs(parsedConfig)
+      } catch (error) {
+        console.error('Error loading field config from localStorage:', error)
+      }
+    }
+  }, [])
+
+  // Save field configuration to localStorage whenever it changes
+  useEffect(() => {
+    localStorage.setItem('excelFieldConfig', JSON.stringify(fieldConfigs))
+  }, [fieldConfigs])
+
+  const addFieldConfig = () => {
+    const newId = (Math.max(...fieldConfigs.map(f => parseInt(f.id))) + 1).toString()
+    setFieldConfigs([...fieldConfigs, { 
+      id: newId, 
+      displayName: '', 
+      excelColumn: '' 
+    }])
+  }
+
+  const removeFieldConfig = (id: string) => {
+    setFieldConfigs(fieldConfigs.filter(f => f.id !== id))
+  }
+
+  const updateFieldConfig = (id: string, field: 'displayName' | 'excelColumn', value: string) => {
+    setFieldConfigs(fieldConfigs.map(f => 
+      f.id === id ? { ...f, [field]: value } : f
+    ))
+  }
 
   const handleFileUpload = useCallback((file: File) => {
     setIsLoading(true)
@@ -85,56 +136,77 @@ export default function Home() {
           return
         }
 
-        // Find NIK, Name/Nama, Team/Team Name, and Status columns
-        let nikCol = -1, nameCol = -1, teamCol = -1, statusCol = -1
+        // Find columns based on field configuration
+        const columnMapping: { [key: string]: number } = {}
         let headerRow = -1
+
+        console.log('=== DEBUG: Field Configurations ===')
+        fieldConfigs.forEach(config => {
+          console.log(`Field ${config.displayName}: "${config.excelColumn}"`)
+        })
 
         // Search for headers in first 10 rows
         for (let row = 0; row < Math.min(10, jsonData.length); row++) {
           const rowData = jsonData[row]
           if (!rowData) continue
 
+          console.log(`=== DEBUG: Row ${row} ===`)
+          console.log('Row data:', rowData)
+
           for (let col = 0; col < rowData.length; col++) {
             const cellValue = String(rowData[col] || '').toLowerCase().trim()
+            console.log(`Cell [${row}][${col}]: "${cellValue}"`)
             
-            if (cellValue === 'nik' && nikCol === -1) {
-              nikCol = col
-              headerRow = row
-            }
-            if ((cellValue === 'nama' || cellValue === 'name') && nameCol === -1) {
-              nameCol = col
-              headerRow = row
-            }
-            if ((cellValue === 'team' || cellValue === 'team name') && teamCol === -1) {
-              teamCol = col
-              headerRow = row
-            }
-            if (cellValue === 'status' && statusCol === -1) {
-              statusCol = col
-              headerRow = row
-            }
+            // Check against each field configuration
+            fieldConfigs.forEach(config => {
+              if (config.excelColumn && !columnMapping[config.id]) {
+                const configColumns = config.excelColumn.toLowerCase().split(',').map(c => c.trim())
+                console.log(`Checking field ${config.displayName} with variations:`, configColumns)
+                
+                // Check for exact match or partial match (contains)
+                // Skip empty cells to avoid false positives
+                if (!cellValue.trim()) {
+                  console.log(`  - Skipping empty cell`)
+                  return false
+                }
+                
+                const isMatch = configColumns.some(configCol => {
+                  const exactMatch = cellValue === configCol
+                  
+                  console.log(`  - "${cellValue}" vs "${configCol}": exact=${exactMatch}`)
+                  
+                  return exactMatch
+                })
+                
+                if (isMatch) {
+                  console.log(`✓ MATCH FOUND: ${config.displayName} at column ${col}`)
+                  columnMapping[config.id] = col
+                  headerRow = row
+                }
+              }
+            })
           }
 
-          // If we found all required columns, break
-          if (nikCol !== -1 && nameCol !== -1 && teamCol !== -1 && statusCol !== -1) {
+          // If we found all configured columns, break
+          const foundColumns = Object.keys(columnMapping).length
+          const requiredColumns = fieldConfigs.filter(c => c.excelColumn.trim()).length
+          console.log(`Found ${foundColumns}/${requiredColumns} columns`)
+          if (foundColumns === requiredColumns) {
             break
           }
         }
 
-        if (nikCol === -1 || statusCol === -1) {
-          setError('Kolom NIK dan Status tidak ditemukan dalam sheet ini. Pastikan file Excel memiliki header "NIK" dan "Status".')
-          setIsLoading(false)
-          return
-        }
+        console.log('=== DEBUG: Final Column Mapping ===')
+        console.log('Column mapping:', columnMapping)
+        console.log('Header row:', headerRow)
 
-        if (nameCol === -1) {
-          setError('Kolom Name/Nama tidak ditemukan dalam sheet ini. Pastikan file Excel memiliki header "Name" atau "Nama".')
-          setIsLoading(false)
-          return
-        }
+        // Check if required columns are found
+        const missingColumns = fieldConfigs
+          .filter(config => config.excelColumn.trim() && !columnMapping[config.id])
+          .map(config => config.displayName)
 
-        if (teamCol === -1) {
-          setError('Kolom Team/Team Name tidak ditemukan dalam sheet ini. Pastikan file Excel memiliki header "Team" atau "Team Name".')
+        if (missingColumns.length > 0) {
+          setError(`Kolom berikut tidak ditemukan: ${missingColumns.join(', ')}. Pastikan file Excel memiliki header yang sesuai dengan konfigurasi field.`)
           setIsLoading(false)
           return
         }
@@ -146,19 +218,20 @@ export default function Home() {
           const rowData = jsonData[row]
           if (!rowData) continue
 
-          const nik = String(rowData[nikCol] || '').trim()
-          const name = String(rowData[nameCol] || '').trim()
-          const team = String(rowData[teamCol] || '').trim()
-          const status = String(rowData[statusCol] || '').trim()
+          const dataRow: ExcelData = {}
+          let hasData = false
 
-          // Only add rows that have NIK and Status
-          if (nik && status) {
-            extractedData.push({
-              NIK: nik,
-              Name: name,
-              Team: team,
-              Status: status
-            })
+          fieldConfigs.forEach(config => {
+            if (config.excelColumn.trim() && columnMapping[config.id] !== undefined) {
+              const value = String(rowData[columnMapping[config.id]] || '').trim()
+              dataRow[config.displayName] = value
+              if (value) hasData = true
+            }
+          })
+
+          // Only add rows that have at least some data
+          if (hasData) {
+            extractedData.push(dataRow)
           }
         }
 
@@ -177,7 +250,7 @@ export default function Home() {
         setIsLoading(false)
       }
     }, 300) // 300ms delay to show loading state clearly
-  }, [workbook])
+  }, [workbook, fieldConfigs])
 
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const file = acceptedFiles[0]
@@ -254,6 +327,81 @@ export default function Home() {
         <p className="text-gray-600">Upload file Excel untuk mengekstrak data</p>
       </div>
 
+      {/* Field Configuration */}
+      <Card className="mb-6">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Settings className="h-5 w-5" />
+            Konfigurasi Field
+            <Button
+              onClick={() => setShowFieldConfig(!showFieldConfig)}
+              variant="ghost"
+              size="sm"
+            >
+              {showFieldConfig ? 'Sembunyikan' : 'Tampilkan'}
+            </Button>
+          </CardTitle>
+          <CardDescription>
+            Tentukan field apa saja yang ingin dicari dan diinclude dari file Excel. Konfigurasi akan tersimpan otomatis.
+          </CardDescription>
+        </CardHeader>
+        {showFieldConfig && (
+          <CardContent>
+            <div className="space-y-4">
+              {fieldConfigs.map((config, index) => (
+                <div key={config.id} className="flex items-start gap-4 p-4 border rounded-lg">
+                  <div className="flex-1 space-y-2">
+                    <Label htmlFor={`display-${config.id}`} className="text-sm font-medium">
+                      Nama Tampilan
+                    </Label>
+                    <Input
+                      id={`display-${config.id}`}
+                      value={config.displayName}
+                      onChange={(e) => updateFieldConfig(config.id, 'displayName', e.target.value)}
+                      placeholder="Contoh: NIK, Name/Nama"
+                    />
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <Label htmlFor={`column-${config.id}`} className="text-sm font-medium">
+                      Nama Kolom Excel (Variasi)
+                    </Label>
+                    <Input
+                      id={`column-${config.id}`}
+                      value={config.excelColumn}
+                      onChange={(e) => updateFieldConfig(config.id, 'excelColumn', e.target.value)}
+                      placeholder="Contoh: Name, Nama, Full_Name, Employee_Name (pisahkan dengan koma)"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">
+                      Masukkan semua kemungkinan nama kolom yang dipisahkan dengan tanda koma (,)
+                    </p>
+                  </div>
+                  <div className="flex items-start pt-6">
+                    <Button
+                      onClick={() => removeFieldConfig(config.id)}
+                      variant="outline"
+                      size="sm"
+                      className="text-red-600 hover:text-red-700"
+                      disabled={fieldConfigs.length <= 1}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              <Button
+                onClick={addFieldConfig}
+                variant="outline"
+                size="sm"
+                className="w-full"
+              >
+                <Plus className="h-4 w-4 mr-2" />
+                Tambah Field
+              </Button>
+            </div>
+          </CardContent>
+        )}
+      </Card>
+
       {/* File Upload Area */}
       <Card className="mb-6">
         <CardHeader>
@@ -262,7 +410,7 @@ export default function Home() {
             Upload File Excel
           </CardTitle>
           <CardDescription>
-            Drag & drop file Excel atau klik untuk browse. File harus memiliki kolom NIK, Name/Nama, Team/Team Name, dan Status.
+            Drag & drop file Excel atau klik untuk browse. Konfigurasi field akan menentukan kolom mana yang dicari.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -393,23 +541,31 @@ export default function Home() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>NIK</TableHead>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Team</TableHead>
-                    <TableHead>Status</TableHead>
+                    {fieldConfigs
+                      .filter(config => config.excelColumn.trim())
+                      .map(config => (
+                        <TableHead key={config.id}>{config.displayName}</TableHead>
+                      ))
+                    }
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {data.map((row, index) => (
                     <TableRow key={index}>
-                      <TableCell className="font-medium">{row.NIK}</TableCell>
-                      <TableCell>{row.Name}</TableCell>
-                      <TableCell>{row.Team}</TableCell>
-                      <TableCell>
-                        <Badge className={getStatusColor(row.Status)}>
-                          {row.Status}
-                        </Badge>
-                      </TableCell>
+                      {fieldConfigs
+                        .filter(config => config.excelColumn.trim())
+                        .map(config => (
+                          <TableCell key={config.id} className={config.displayName === 'NIK' ? 'font-medium' : ''}>
+                            {config.displayName.toLowerCase().includes('status') ? (
+                              <Badge className={getStatusColor(row[config.displayName] || '')}>
+                                {row[config.displayName] || ''}
+                              </Badge>
+                            ) : (
+                              row[config.displayName] || ''
+                            )}
+                          </TableCell>
+                        ))
+                      }
                     </TableRow>
                   ))}
                 </TableBody>
